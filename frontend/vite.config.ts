@@ -22,6 +22,9 @@ export default defineConfig({
     outDir: 'dist',
     rollupOptions: { input: { app: 'index.html', desk: 'desk.html' } },
     sourcemap: false,
+    // 验收浏览器为现代 Chromium，原生支持 ESM / 动态 import，无需 modulepreload polyfill；
+    // 少一个初始 JS 请求，分析报告页的脚本传输量可控制在预算内。
+    modulePreload: { polyfill: false },
   },
   test: {
     environment: 'jsdom',

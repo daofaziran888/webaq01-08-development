@@ -70,3 +70,37 @@ npm run build
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
 - 想回到初始数据：清掉浏览器里 `enviro-monitor-desk:entries` 这一项，或调用 `resetModule(模块)`。
+
+## TX-001 样本「初版 v1 / 复测版 v2」版本化审核链路
+
+同一样本 TX-001 用两种分析方法先后出具的 v1、v2 是两版独立的分析依据，不是两个不相干样品。
+分析报告页（`/lab`，`src/views/LabView.vue`）与数据审核页（`/audit`，`src/views/AuditView.vue`）
+为该链路提供专用界面，核心规则在 `src/domain/review-link.ts` 与
+`src/domain/audit-review.ts`：
+
+- 每条审核任务通过 `关联样本 + 关联版本 + 关联报告编号` 精确绑定某一版报告，
+  审核列表用「待办归属」徽章标明 `TX-001 · v1（初版）` / `TX-001 · v2（复测版）` 与负责人。
+- 提交「审核通过 / 审核驳回」只回写被绑定登记号的那一条台账报告：
+  通过 → 报告「已确认」；驳回 → 报告「已撤回」并标异常；初版结论绝不会套用到复测版，
+  其他样本（如 LAB-0001..3、AUDI-0001..3）不受连带影响。
+- 同一（样本，版本）重复点击「生成报告」只复用已有审核任务，不重复产生审核资格；
+  旧任务办理「初版需重新送审」后，同版本再次生成会复用原审核编号重新进入待审，
+  历次结论保存在审核行的 `审核历史` 中可回查。
+- 只有「关联分析报告 TX-001」附注的旧记录，会在页面加载时由
+  `reconcileReportAuditLinks()` 按版本顺序自动补全关联，兼容已有登记号。
+- 跨标签页/跨页面交叠（旧任务打开时复测版生成）时，本地存储按最新持久化内容读写，
+  旧页面提交不会覆盖新产生的审核任务。
+- 进入审核可带查询参数：`/audit?sample=TX-001&version=v2&reportNo=LAB-TX-001-V2&task=AUDIT-0005`。
+
+### 首屏脚本体积约束
+
+验收要求 Chromium 清空缓存后直接访问 `/lab` 时，全部 JavaScript 的
+`performanceResourceTiming.transferSize` 合计低于 48 KB（改造前基线 55.287 KB）。
+为此 `/lab`、`/audit` 改为按需加载的专用视图，`/lab` 不再静态牵入全模块元数据、
+通用工作台与 vue-router 运行时（`src/router/index.ts` 只保留极薄的路径解析，
+导航使用普通链接整页进入）；结论提交逻辑也拆到 `audit-review.ts`，仅审核页加载。
+当前生产构建在 gzip 传输下 `/lab` 首屏约 45 KB。
+
+版本化链路的单元测试见 `src/__tests__/tx-version-audit.test.ts`，
+端到端验收脚本（Playwright + 系统 Chromium）覆盖顺序全链路、跨页面交叠、退回重送审
+与旧附注补链四类场景。

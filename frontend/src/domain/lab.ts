@@ -1,5 +1,6 @@
 import { listRows, saveRows } from '@/data/local-store'
 import type { EntryRow } from '@/data/types'
+import { createVersionAuditForLab } from './review-link'
 
 export const MODULE = 'lab'
 export const ENTITY = '分析报告'
@@ -47,25 +48,93 @@ export function getWaterRecordsForLabSample(sampleCode: string): EntryRow[] {
   )
 }
 
-/** 生成分析报告后触发审核（写入者：lab→audit） */
+/**
+ * 生成分析报告后触发审核（写入者：lab→audit）。
+ * 版本化实现：按「样本 + 报告版本 + 登记编号」绑定审核任务，
+ * 同版本重复提交复用已有任务，不重复产生审核资格。
+ * 保留旧签名与返回结构（返回审核行，结论为「待审核」、pending=true），
+ * 供通用工作台与既有测试使用。
+ */
 export function createAuditForLabReport(labRow: EntryRow): EntryRow | null {
   if (labRow.status !== '已确认') return null
-  const auditRows = listRows('audit')
-  const id = Math.max(0, ...auditRows.map((r) => Number(r.id) || 0)) + 1
-  const audit: EntryRow = {
+  const result = createVersionAuditForLab(labRow)
+  return result.audit
+}
+
+// === 分析报告专用台账操作（供轻量 LabView 使用，避免牵入全模块元数据） ===
+
+const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
+
+/** 登记一条分析报告草稿（字段与 modules.ts 的 lab 元数据一致）。 */
+export function createLabEntry(values: Record<string, string>): EntryRow {
+  const rows = listRows(MODULE)
+  const id = Math.max(0, ...rows.map((row) => Number(row.id) || 0)) + 1
+  const entry: EntryRow = {
     id,
-    status: '草稿',
+    ...Object.fromEntries(FIELDS.map((field) => [field, values[field]?.trim() ?? ''])),
+    status: STATUS_ORDER[0],
     pending: true,
     abnormal: false,
-    审核编号: `AUDIT-${String(id).padStart(4, '0')}`,
-    审核结论: '待审核',
-    审核日期: new Date().toISOString().slice(0, 10),
-    登记编号: `AUDIT-${String(id).padStart(4, '0')}`,
-    负责人: String(labRow['负责人'] || '审核组'),
-    生效版本: `v1.${id}`,
-    附注: `关联分析报告 ${labRow['样本编号']}`,
   }
-  saveRows('audit', [...auditRows, audit])
-  return audit
+  saveRows(MODULE, [...rows, entry])
+  return entry
+}
+
+export type LabActionResult = { ok: boolean; message: string; row?: EntryRow }
+
+/** 执行分析报告行动作，状态流转规则与通用 local-service.runAction 完全一致。 */
+export function runLabAction(id: number, action: string): LabActionResult {
+  const target = ACTION_RULES[action]
+  if (!target) return { ok: false, message: `分析报告没有登记「${action}」这个动作` }
+  const rows = listRows(MODULE)
+  const index = rows.findIndex((row) => Number(row.id) === id)
+  if (index < 0) return { ok: false, message: `没有找到编号为 ${id} 的分析报告` }
+  const lastStatus = STATUS_ORDER[STATUS_ORDER.length - 1]
+  const updated: EntryRow = {
+    ...rows[index],
+    status: target,
+    pending: target !== lastStatus && target !== '已确认',
+    abnormal: NEGATIVE_ACTIONS.some((verb) => action.startsWith(verb)),
+  }
+  saveRows(MODULE, rows.map((row, i) => (i === index ? updated : row)))
+  return { ok: true, message: `分析报告已${action}，当前状态「${target}」`, row: updated }
+}
+
+/** 按前三字段做包含匹配的台账筛选（与通用 filterRows 语义一致）。 */
+export function filterLabRows(
+  rows: EntryRow[],
+  filters: Record<string, string>,
+): EntryRow[] {
+  const pairs = Object.entries(filters).filter(([, value]) => value.trim() !== '')
+  if (pairs.length === 0) return rows
+  return rows.filter((row) =>
+    pairs.every(([field, value]) => String(row[field] ?? '').includes(value.trim())),
+  )
+}
+
+function csvCell(value: unknown): string {
+  const text = value === null || value === undefined ? '' : String(value)
+  return `"${text.replace(/"/g, '""')}"`
+}
+
+/** 导出分析报告清单 CSV（含状态与审核回写字段）。 */
+export function exportLabCsv(filters: Record<string, string> = {}): { filename: string; content: string } {
+  const header = ['id', ...FIELDS, 'status', '审核编号', '审核结论', '审核日期']
+  const lines = [header.map(csvCell).join(',')]
+  for (const row of filterLabRows(listRows(MODULE), filters)) {
+    lines.push(
+      [
+        row.id,
+        ...FIELDS.map((field) => row[field] ?? ''),
+        row.status,
+        row['审核编号'] ?? '',
+        row['审核结论'] ?? '',
+        row['审核日期'] ?? '',
+      ]
+        .map(csvCell)
+        .join(','),
+    )
+  }
+  return { filename: 'lab.csv', content: `﻿${lines.join('\n')}` }
 }
 
